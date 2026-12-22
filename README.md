@@ -29,4 +29,4 @@ Static site (GitHub Pages) where students enter their **CIN** and **CNE** to see
 3. **Settings → Pages → Source: Deploy from a branch → `main` / `(root)` → Save**.
 4. Your link: `https://<user>.github.io/<repo>/`
 
-Demo accounts (in the demo data.json): `AB123456` / `R130000001`, `CD789012` / `R130000002`.
+`data.json` starts empty: students see "Les notes ne sont pas encore publiées" until you upload your first generated file.

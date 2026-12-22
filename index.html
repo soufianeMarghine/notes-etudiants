@@ -66,6 +66,7 @@
     try {
       await ready;
       if (!DATA) return;
+      if (!Object.keys(DATA.records || {}).length) return setMsg('Les notes ne sont pas encore publiées.', 'err');
       const { id, key } = await NotesCrypto.derive(cin, cne, DATA.salt, DATA.iter);
       const blob = DATA.records[id];
       if (!blob) return setMsg('Aucun résultat. Vérifiez votre CIN et votre CNE.', 'err');
