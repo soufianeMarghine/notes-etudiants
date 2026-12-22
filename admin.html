@@ -4,21 +4,44 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>Préparer les notes (enseignant)</title>
+<title>Espace formateur — Notes</title>
 <link rel="stylesheet" href="style.css">
 <script src="vendor/xlsx.full.min.js"></script>
 </head>
 <body>
 <main class="wrap wide">
   <header class="top">
-    <p class="eyebrow">Espace enseignant</p>
-    <h1>Préparer le fichier des notes</h1>
-    <p class="muted">Importez votre fichier Excel, choisissez les colonnes, puis téléchargez <b>data.json</b> et remplacez-le dans votre dépôt GitHub.
-      Le fichier Excel reste sur votre ordinateur : rien n'est envoyé sur Internet.</p>
+    <p class="eyebrow">Espace formateur</p>
+    <h1>Publier les notes</h1>
+    <p class="muted">Importez votre fichier Excel, vérifiez les colonnes, puis cliquez sur <b>Publier</b>.
+      Le fichier Excel reste sur votre ordinateur : seules des données chiffrées sont publiées.</p>
   </header>
 
+  <!-- 0. Connexion -->
+  <section class="card" id="loginCard">
+    <h3>Connexion formateur (GitHub)</h3>
+    <div id="loggedOut">
+      <p class="small muted" style="margin-top:0">Pour publier, collez un <b>jeton GitHub</b> (à créer une seule fois).
+        <a href="#" id="howLink">Comment créer le jeton ?</a></p>
+      <ol id="how" class="small" hidden>
+        <li>Ouvrez <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">github.com/settings/personal-access-tokens/new</a> (connecté à votre compte GitHub).</li>
+        <li><b>Token name</b> : « notes »&nbsp;; <b>Expiration</b> : la plus longue possible.</li>
+        <li><b>Repository access</b> → <i>Only select repositories</i> → choisissez <b id="repoName">notes-etudiants</b>.</li>
+        <li><b>Permissions → Repository permissions → Contents</b> : <i>Read and write</i>.</li>
+        <li>Cliquez <b>Generate token</b>, copiez-le (commence par <code>github_pat_</code>) et collez-le ci-dessous.</li>
+      </ol>
+      <label>Jeton GitHub <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…"></label>
+      <button id="loginBtn" type="button">Se connecter</button>
+    </div>
+    <div id="loggedIn" hidden>
+      <p style="margin:0">✓ Connecté en tant que <b id="who"></b> — dépôt <b id="repoLabel"></b></p>
+      <button id="logoutBtn" type="button" class="ghost">Se déconnecter</button>
+    </div>
+    <p id="loginMsg" class="msg"></p>
+  </section>
+
   <section class="card">
-    <h3>1. Informations affichées</h3>
+    <h3>1. Informations affichées aux étudiants</h3>
     <div class="grid">
       <label>Titre de la page <input id="title" value="Consultation des notes"></label>
       <label>Sous-titre <span class="hint">(groupe, module…)</span><input id="subtitle" placeholder="ex : Groupe DEV101 — Année 2026/2027"></label>
@@ -27,8 +50,13 @@
 
   <section class="card">
     <h3>2. Fichier Excel</h3>
-    <label>Fichier (.xlsx, .xls, .csv) <input id="file" type="file" accept=".xlsx,.xls,.csv,.ods"></label>
-    <label id="sheetWrap" hidden>Feuille <select id="sheet"></select></label>
+    <input id="file" type="file" accept=".xlsx,.xls,.xlsm,.csv,.ods" hidden>
+    <div id="drop" class="drop">
+      <button id="pick" type="button">Choisir le fichier Excel</button>
+      <p class="small muted" style="margin:8px 0 0">ou glissez-déposez-le ici (.xlsx, .xls, .csv)</p>
+      <p id="fileName" class="small" style="margin:6px 0 0;font-weight:600"></p>
+    </div>
+    <label id="sheetWrap" hidden style="margin-top:14px">Feuille <select id="sheet"></select></label>
     <p id="fileMsg" class="msg"></p>
   </section>
 
@@ -48,14 +76,15 @@
   </section>
 
   <section class="card" id="genCard" hidden>
-    <h3>4. Générer</h3>
-    <button id="gen">Générer et télécharger data.json</button>
+    <h3>4. Publier</h3>
+    <button id="publish" type="button">Publier sur le site</button>
+    <button id="download" type="button" class="ghost" style="margin-top:10px">Télécharger data.json (sans publier)</button>
     <progress id="prog" value="0" max="1" hidden></progress>
     <p id="genMsg" class="msg"></p>
   </section>
 
   <section class="card" id="testCard" hidden>
-    <h3>5. Tester avant de publier</h3>
+    <h3>5. Tester un étudiant</h3>
     <div class="row">
       <label>CIN <input id="tCin" class="mono"></label>
       <label>CNE <input id="tCne" class="mono"></label>
@@ -70,16 +99,107 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const ITER = 100000;
-  let wb = null, headers = [], rows = [], generated = null;
+  const TOKEN_KEY = 'notes_gh_token';
+  let wb = null, headers = [], rows = [], generated = null, gh = null;
 
   const key = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+  const say = (id, text, cls) => { $(id).textContent = text; $(id).className = 'msg ' + (cls || ''); };
 
-  $('file').addEventListener('change', async (e) => {
-    const f = e.target.files[0]; if (!f) return;
+  // ---------- repository (owner/repo) from the GitHub Pages URL ----------
+  function repoFromUrl() {
+    const m = location.hostname.match(/^([^.]+)\.github\.io$/i);
+    if (!m) return { owner: 'soufianeMarghine', repo: 'notes-etudiants' };
+    const seg = location.pathname.split('/').filter(Boolean)[0];
+    const repo = seg && !/\.html?$/i.test(seg) ? seg : m[1] + '.github.io';
+    return { owner: m[1], repo };
+  }
+  const REPO = repoFromUrl();
+  $('repoName').textContent = REPO.repo;
+
+  // ---------- current title / subtitle from the live data.json ----------
+  fetch('data.json?v=' + Date.now(), { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).then((d) => {
+    if (!d) return;
+    if (d.title) $('title').value = d.title;
+    if (d.subtitle) $('subtitle').value = d.subtitle;
+  }).catch(() => {});
+
+  // ---------- GitHub login ----------
+  async function api(path, opts = {}) {
+    const r = await fetch('https://api.github.com' + path, {
+      ...opts,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: 'Bearer ' + gh.token,
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+    });
+    const body = r.status === 204 ? null : await r.json().catch(() => null);
+    if (!r.ok) { const e = new Error((body && body.message) || 'HTTP ' + r.status); e.status = r.status; throw e; }
+    return body;
+  }
+
+  async function login(token, silent) {
+    gh = { token: token.trim() };
+    if (!silent) say('loginMsg', 'Connexion…');
+    try {
+      const user = await api('/user');
+      const repo = await api(`/repos/${REPO.owner}/${REPO.repo}`);
+      // fine-grained tokens report permissions on the repo object
+      if (repo.permissions && !repo.permissions.push) throw Object.assign(new Error('no-push'), { status: 403 });
+      gh.user = user.login; gh.fullName = repo.full_name;
+      localStorage.setItem(TOKEN_KEY, gh.token);
+      $('who').textContent = gh.user; $('repoLabel').textContent = gh.fullName;
+      $('loggedOut').hidden = true; $('loggedIn').hidden = false;
+      say('loginMsg', '');
+    } catch (err) {
+      gh = null;
+      if (silent) localStorage.removeItem(TOKEN_KEY);
+      const msg = err.status === 401 ? 'Jeton invalide ou expiré. Créez-en un nouveau.'
+        : err.status === 404 ? `Ce jeton n'a pas accès au dépôt « ${REPO.repo} ». Vérifiez « Repository access ».`
+        : err.status === 403 ? 'Ce jeton ne peut pas modifier le dépôt. Mettez « Contents » sur « Read and write ».'
+        : 'Connexion impossible : ' + err.message;
+      say('loginMsg', msg, 'err');
+      $('loggedOut').hidden = false; $('loggedIn').hidden = true;
+    }
+    updateButtons();
+  }
+
+  $('howLink').addEventListener('click', (e) => { e.preventDefault(); $('how').hidden = !$('how').hidden; });
+  $('loginBtn').addEventListener('click', () => {
+    const t = $('token').value.trim();
+    if (!t) return say('loginMsg', 'Collez votre jeton GitHub.', 'err');
+    login(t);
+  });
+  $('token').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('loginBtn').click(); });
+  $('logoutBtn').addEventListener('click', () => {
+    localStorage.removeItem(TOKEN_KEY); gh = null; $('token').value = '';
+    $('loggedOut').hidden = false; $('loggedIn').hidden = true; say('loginMsg', 'Déconnecté.'); updateButtons();
+  });
+  const saved = localStorage.getItem(TOKEN_KEY);
+  if (saved) login(saved, true);
+
+  function updateButtons() {
+    $('publish').textContent = gh ? 'Publier sur le site' : 'Publier sur le site (connectez-vous d\'abord)';
+    $('publish').disabled = !gh;
+  }
+  updateButtons();
+
+  // ---------- file picking ----------
+  $('pick').addEventListener('click', () => { $('file').value = ''; $('file').click(); });
+  $('file').addEventListener('change', () => { if ($('file').files[0]) openFile($('file').files[0]); });
+  const drop = $('drop');
+  ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (e) => { const f = e.dataTransfer.files[0]; if (f) openFile(f); });
+
+  async function openFile(f) {
+    $('fileName').textContent = f.name;
+    say('fileMsg', 'Lecture du fichier…');
     try {
       const buf = await f.arrayBuffer();
       if (/\.csv$/i.test(f.name)) {
-        // CSV: try UTF-8 first, fall back to Windows-1252 (Excel "CSV" on Windows)
+        // CSV: UTF-8 first, else Windows-1252 (Excel "CSV" on Windows)
         let text;
         try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
         catch { text = new TextDecoder('windows-1252').decode(buf); }
@@ -87,28 +207,28 @@
       } else {
         wb = XLSX.read(buf);
       }
+      const sel = $('sheet'); sel.innerHTML = '';
+      wb.SheetNames.forEach((n) => sel.add(new Option(n, n)));
+      $('sheetWrap').hidden = wb.SheetNames.length < 2;
+      loadSheet();
     } catch (err) {
-      $('fileMsg').textContent = 'Fichier illisible : ' + err.message; $('fileMsg').className = 'msg err'; return;
+      console.error(err);
+      say('fileMsg', 'Fichier illisible : ' + err.message, 'err');
     }
-    const sel = $('sheet'); sel.innerHTML = '';
-    wb.SheetNames.forEach((n) => sel.add(new Option(n, n)));
-    $('sheetWrap').hidden = wb.SheetNames.length < 2;
-    loadSheet();
-  });
+  }
   $('sheet').addEventListener('change', loadSheet);
 
   function loadSheet() {
     const ws = wb.Sheets[$('sheet').value];
     const all = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
-    // header row = first row (in the first 15) that mentions CIN or CNE / Massar
-    let h = all.slice(0, 15).findIndex((r) => r.some((c) => /\bCIN\b|\bCNE\b|MASSAR/.test(key(c))));
+    // header row = first row (within the first 20) that mentions CIN or CNE / Massar
+    let h = all.slice(0, 20).findIndex((r) => r.some((c) => /\bCIN\b|\bCNE\b|MASSAR/.test(key(c))));
     if (h < 0) h = all.findIndex((r) => r.some((c) => String(c).trim()));
-    if (h < 0) { $('fileMsg').textContent = 'La feuille est vide.'; $('fileMsg').className = 'msg err'; return; }
+    if (h < 0) { $('mapCard').hidden = true; $('genCard').hidden = true; return say('fileMsg', 'Cette feuille est vide.', 'err'); }
     const width = Math.max(...all.map((r) => r.length));
-    headers = Array.from({ length: width }, (_, i) => String(all[h][i] ?? '').trim() || 'Colonne ' + XLSX.utils.encode_col(i));
+    headers = Array.from({ length: width }, (_, i) => String(all[h][i] ?? '').replace(/\s+/g, ' ').trim() || 'Colonne ' + XLSX.utils.encode_col(i));
     rows = all.slice(h + 1).filter((r) => r.some((c) => String(c).trim()));
-    $('fileMsg').textContent = rows.length + ' lignes trouvées (en-têtes ligne ' + (h + 1) + ').';
-    $('fileMsg').className = 'msg ok';
+    say('fileMsg', rows.length + ' lignes trouvées (en-têtes ligne ' + (h + 1) + ').', 'ok');
     buildMapping();
   }
 
@@ -127,12 +247,12 @@
   function buildMapping() {
     fillSelect($('colCin'), guess(/\bCIN\b/));
     fillSelect($('colCne'), guess(/\bCNE\b|MASSAR/));
-    const prenom = guess(/PRENOM|FIRST/);
-    fillSelect($('colNom'), guess(/NOM|NAME/, /PRENOM|FIRST/));
-    fillSelect($('colPrenom'), prenom, true);
+    const nom = guess(/NOM|NAME/, /^PRENOM|^FIRST/);
+    fillSelect($('colNom'), nom);
+    // only offer a separate Prénom column if the Nom column isn't already "Nom et Prénom"
+    fillSelect($('colPrenom'), nom >= 0 && /PRENOM/.test(key(headers[nom])) ? -1 : guess(/^PRENOM|FIRST/), true);
     buildGradeChecks();
     $('mapCard').hidden = false; $('genCard').hidden = false;
-    $('testCard').hidden = true; generated = null;
     refresh();
   }
 
@@ -145,11 +265,11 @@
     const ids = idCols();
     headers.forEach((x, i) => {
       if (ids.includes(i)) return;
-      const skip = /^N[°O]?$|^NUM|^#$|^ORDRE|GROUPE|FILIERE|DATE|SEXE|EMAIL|TEL/.test(key(x));
+      const skip = /^N[°O]?\.?$|^NUM|^#$|^ORDRE|GROUPE|FILIERE|DATE|SEXE|GENRE|EMAIL|TEL|^COLONNE /.test(key(x));
       const l = document.createElement('label');
-      l.innerHTML = '<input type="checkbox"> ';
-      l.append(x);
-      l.firstChild.value = i; l.firstChild.checked = !skip;
+      const c = document.createElement('input');
+      c.type = 'checkbox'; c.value = i; c.checked = !skip;
+      l.append(c, ' ' + x);
       box.append(l);
     });
   }
@@ -157,6 +277,8 @@
   ['colCin', 'colCne', 'colNom', 'colPrenom'].forEach((id) =>
     $(id).addEventListener('change', () => { buildGradeChecks(); refresh(); }));
   $('gradeCols').addEventListener('change', refresh);
+  $('title').addEventListener('input', () => { generated = null; });
+  $('subtitle').addEventListener('input', () => { generated = null; });
 
   function gradeCols() { return [...$('gradeCols').querySelectorAll('input:checked')].map((c) => +c.value); }
 
@@ -168,35 +290,40 @@
   }
 
   function refresh() {
+    generated = null; $('testCard').hidden = true; say('genMsg', '');
     const ci = +$('colCin').value, ne = +$('colCne').value, gc = gradeCols();
-    // preview
-    const t = $('preview');
-    const th = '<tr><th>CIN</th><th>CNE</th><th>Nom</th>' + gc.map((i) => '<th></th>').join('') + '</tr>';
-    t.innerHTML = th;
-    gc.forEach((i, k) => { t.rows[0].cells[3 + k].textContent = headers[i]; });
+    const t = $('preview'); t.innerHTML = '';
+    const hr = t.insertRow();
+    ['CIN', 'CNE', 'Nom', ...gc.map((i) => headers[i])].forEach((x) => { const th = document.createElement('th'); th.textContent = x; hr.append(th); });
     rows.slice(0, 5).forEach((r) => {
       const rec = record(r);
       const tr = t.insertRow();
       [r[ci], r[ne], rec.n, ...rec.g.map((g) => g[1])].forEach((v) => { tr.insertCell().textContent = v ?? ''; });
     });
-    // warnings
-    const missing = [], seen = new Map(), dups = [];
-    rows.forEach((r, k) => {
+    const missing = [], seen = new Set(), dups = [];
+    rows.forEach((r) => {
       const a = NotesCrypto.norm(r[ci]), b = NotesCrypto.norm(r[ne]);
-      if (!a || !b) { missing.push(k); return; }
-      const id = a + '|' + b;
-      if (seen.has(id)) dups.push(a); else seen.set(id, k);
+      if (!a || !b) { missing.push(r); return; }
+      if (seen.has(a + '|' + b)) dups.push(a); else seen.add(a + '|' + b);
     });
     const w = [];
     if (ci === ne) w.push('Les colonnes CIN et CNE sont identiques.');
     if (missing.length) w.push(missing.length + ' ligne(s) sans CIN ou sans CNE seront ignorées.');
     if (dups.length) w.push('Doublons (seule la première ligne est gardée) : ' + dups.slice(0, 10).join(', ') + (dups.length > 10 ? '…' : ''));
     if (!gc.length) w.push('Aucune colonne de note sélectionnée.');
-    $('warnings').innerHTML = w.length ? '<div class="warn"><b>À vérifier</b><ul></ul></div>' : '';
-    w.forEach((x) => { const li = document.createElement('li'); li.textContent = x; $('warnings').querySelector('ul').append(li); });
+    const box = $('warnings'); box.innerHTML = '';
+    if (w.length) {
+      const d = document.createElement('div'); d.className = 'warn';
+      const b = document.createElement('b'); b.textContent = 'À vérifier';
+      const ul = document.createElement('ul');
+      w.forEach((x) => { const li = document.createElement('li'); li.textContent = x; ul.append(li); });
+      d.append(b, ul); box.append(d);
+    }
   }
 
-  $('gen').addEventListener('click', async () => {
+  // ---------- build encrypted data.json ----------
+  async function build() {
+    if (generated) return generated;
     const ci = +$('colCin').value, ne = +$('colCne').value;
     const todo = [], seen = new Set();
     for (const r of rows) {
@@ -205,41 +332,79 @@
       seen.add(a + '|' + b);
       todo.push([a, b, record(r)]);
     }
-    if (!todo.length) { $('genMsg').textContent = 'Aucune ligne valide.'; $('genMsg').className = 'msg err'; return; }
-
-    $('gen').disabled = true; const p = $('prog'); p.hidden = false; p.max = todo.length; p.value = 0;
-    $('genMsg').textContent = 'Chiffrement…'; $('genMsg').className = 'msg';
+    if (!todo.length) throw new Error('Aucune ligne valide (CIN et CNE manquants ?).');
+    const p = $('prog'); p.hidden = false; p.max = todo.length; p.value = 0;
+    say('genMsg', 'Chiffrement de ' + todo.length + ' étudiant(s)…');
     const salt = NotesCrypto.randomSalt();
     const records = {};
-    try {
-      for (let i = 0; i < todo.length; i += 8) {
-        await Promise.all(todo.slice(i, i + 8).map(async ([a, b, rec]) => {
-          const { id, key } = await NotesCrypto.derive(a, b, salt, ITER);
-          records[id] = await NotesCrypto.encrypt(key, rec);
-        }));
-        p.value = Math.min(i + 8, todo.length);
-      }
-    } catch (err) {
-      $('genMsg').textContent = 'Erreur : ' + err.message; $('genMsg').className = 'msg err';
-      $('gen').disabled = false; return;
+    for (let i = 0; i < todo.length; i += 8) {
+      await Promise.all(todo.slice(i, i + 8).map(async ([a, b, rec]) => {
+        const { id, key } = await NotesCrypto.derive(a, b, salt, ITER);
+        records[id] = await NotesCrypto.encrypt(key, rec);
+      }));
+      p.value = Math.min(i + 8, todo.length);
     }
-    const sorted = Object.fromEntries(Object.keys(records).sort().map((k) => [k, records[k]]));
+    p.hidden = true;
     generated = {
       v: 1,
       title: $('title').value.trim(),
       subtitle: $('subtitle').value.trim(),
       updated: new Date().toISOString(),
       salt, iter: ITER,
-      records: sorted,
+      records: Object.fromEntries(Object.keys(records).sort().map((k) => [k, records[k]])),
     };
-    const blob = new Blob([JSON.stringify(generated)], { type: 'application/json' });
+    $('testCard').hidden = false;
+    return generated;
+  }
+
+  function utf8ToB64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+
+  async function withBusy(fn) {
+    $('publish').disabled = true; $('download').disabled = true;
+    try { await fn(); }
+    catch (err) { console.error(err); $('prog').hidden = true; say('genMsg', err.message, 'err'); }
+    finally { $('download').disabled = false; updateButtons(); }
+  }
+
+  $('publish').addEventListener('click', () => withBusy(async () => {
+    if (!gh) throw new Error('Connectez-vous d\'abord (en haut de la page).');
+    const data = await build();
+    const n = Object.keys(data.records).length;
+    say('genMsg', 'Publication…');
+    const path = `/repos/${REPO.owner}/${REPO.repo}/contents/data.json`;
+    let sha;
+    try { sha = (await api(path + '?ref=main')).sha; } catch (e) { if (e.status !== 404) throw e; }
+    try {
+      await api(path, {
+        method: 'PUT',
+        body: JSON.stringify({
+          message: `Mise à jour des notes (${n} étudiants)`,
+          content: utf8ToB64(JSON.stringify(data)),
+          branch: 'main',
+          ...(sha ? { sha } : {}),
+        }),
+      });
+    } catch (e) {
+      if (e.status === 401) throw new Error('Jeton expiré : déconnectez-vous et collez un nouveau jeton.');
+      if (e.status === 403 || e.status === 404) throw new Error('Le jeton ne peut pas écrire dans le dépôt (Contents : Read and write).');
+      throw new Error('Publication impossible : ' + e.message);
+    }
+    say('genMsg', `✓ Publié : ${n} étudiant(s). Les étudiants verront les notes dans 1 à 2 minutes.`, 'ok');
+  }));
+
+  $('download').addEventListener('click', () => withBusy(async () => {
+    const data = await build();
+    const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = 'data.json'; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    $('genMsg').textContent = todo.length + ' étudiant(s) chiffré(s). data.json téléchargé.';
-    $('genMsg').className = 'msg ok';
-    $('gen').disabled = false; $('testCard').hidden = false;
-  });
+    say('genMsg', Object.keys(data.records).length + ' étudiant(s). data.json téléchargé (non publié).', 'ok');
+  }));
 
   $('tBtn').addEventListener('click', async () => {
     if (!generated) return;
