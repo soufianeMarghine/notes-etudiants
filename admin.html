@@ -29,8 +29,12 @@
         <li><b>Repository access</b> → <i>Only select repositories</i> → choisissez <b id="repoName">notes-etudiants</b>.</li>
         <li><b>Permissions → Repository permissions → Contents</b> : <i>Read and write</i>.</li>
         <li>Cliquez <b>Generate token</b>, copiez-le (commence par <code>github_pat_</code>) et collez-le ci-dessous.</li>
+        <li style="list-style:none;margin:10px 0 0 -20px"><b>Vous êtes collaborateur</b> (le dépôt appartient à un autre compte) ?
+          Acceptez d'abord l'invitation, puis créez un <b>jeton classique</b> sur
+          <a href="https://github.com/settings/tokens/new" target="_blank" rel="noopener">github.com/settings/tokens/new</a> :
+          cochez uniquement <b>public_repo</b> → <b>Generate token</b> → copiez-le (commence par <code>ghp_</code>).</li>
       </ol>
-      <label>Jeton GitHub <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…"></label>
+      <label>Jeton GitHub <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_… ou ghp_…"></label>
       <button id="loginBtn" type="button">Se connecter</button>
     </div>
     <div id="loggedIn" hidden>
