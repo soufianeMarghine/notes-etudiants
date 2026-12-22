@@ -41,6 +41,11 @@
   </section>
 
   <section class="card">
+    <h3>Notes actuellement en ligne</h3>
+    <p id="liveStatus" class="small" style="margin:0">Chargement…</p>
+  </section>
+
+  <section class="card">
     <h3>1. Informations affichées aux étudiants</h3>
     <div class="grid">
       <label>Titre de la page <input id="title" value="Consultation des notes"></label>
@@ -56,6 +61,9 @@
       <p class="small muted" style="margin:8px 0 0">ou glissez-déposez-le ici (.xlsx, .xls, .csv)</p>
       <p id="fileName" class="small" style="margin:6px 0 0;font-weight:600"></p>
     </div>
+    <p id="restored" class="small muted" hidden style="margin:10px 0 0">
+      Dernier fichier importé sur cet ordinateur, restauré automatiquement.
+      <a href="#" id="forget">Oublier ce fichier</a></p>
     <label id="sheetWrap" hidden style="margin-top:14px">Feuille <select id="sheet"></select></label>
     <p id="fileMsg" class="msg"></p>
   </section>
@@ -117,11 +125,25 @@
   $('repoName').textContent = REPO.repo;
 
   // ---------- current title / subtitle from the live data.json ----------
-  fetch('data.json?v=' + Date.now(), { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).then((d) => {
-    if (!d) return;
-    if (d.title) $('title').value = d.title;
-    if (d.subtitle) $('subtitle').value = d.subtitle;
-  }).catch(() => {});
+  const LAST_KEY = 'notes_last_file';
+  function showLive(d) {
+    const n = Object.keys((d && d.records) || {}).length;
+    const when = d && d.updated ? new Date(d.updated).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' }) : null;
+    $('liveStatus').textContent = n
+      ? `✓ ${n} étudiant(s) en ligne${when ? ' — publié le ' + when : ''}. Les étudiants peuvent consulter leurs notes.`
+      : 'Aucune note en ligne pour le moment.';
+    $('liveStatus').className = 'small ' + (n ? 'msg ok' : 'muted');
+  }
+  function loadLive(fillInfo) {
+    return fetch('data.json?v=' + Date.now(), { cache: 'no-store' }).then((r) => r.ok ? r.json() : null).then((d) => {
+      showLive(d);
+      if (d && fillInfo && !localStorage.getItem(LAST_KEY)) {
+        if (d.title) $('title').value = d.title;
+        if (d.subtitle) $('subtitle').value = d.subtitle;
+      }
+    }).catch(() => { $('liveStatus').textContent = 'Impossible de lire les notes en ligne.'; });
+  }
+  loadLive(true);
 
   // ---------- GitHub login ----------
   async function api(path, opts = {}) {
@@ -173,7 +195,7 @@
   });
   $('token').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('loginBtn').click(); });
   $('logoutBtn').addEventListener('click', () => {
-    localStorage.removeItem(TOKEN_KEY); gh = null; $('token').value = '';
+    localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(LAST_KEY); gh = null; $('token').value = '';
     $('loggedOut').hidden = false; $('loggedIn').hidden = true; say('loginMsg', 'Déconnecté.'); updateButtons();
   });
   const saved = localStorage.getItem(TOKEN_KEY);
@@ -195,6 +217,7 @@
 
   async function openFile(f) {
     $('fileName').textContent = f.name;
+    $('restored').hidden = true;
     say('fileMsg', 'Lecture du fichier…');
     try {
       const buf = await f.arrayBuffer();
@@ -289,8 +312,46 @@
     return { n: [nom, pre].filter(Boolean).join(' '), g: gradeCols().map((i) => [headers[i], String(r[i] ?? '').trim()]) };
   }
 
+  // remember the last imported file (this browser only) so a page refresh keeps the list
+  function saveLast() {
+    try {
+      localStorage.setItem(LAST_KEY, JSON.stringify({
+        name: $('fileName').textContent, headers, rows,
+        cols: ['colCin', 'colCne', 'colNom', 'colPrenom'].map((id) => $(id).value),
+        grades: gradeCols(),
+        title: $('title').value, subtitle: $('subtitle').value,
+      }));
+    } catch (e) { /* storage full or disabled: ignore */ }
+  }
+  function restoreLast() {
+    let s;
+    try { s = JSON.parse(localStorage.getItem(LAST_KEY)); } catch { return; }
+    if (!s || !s.headers || !s.rows) return;
+    headers = s.headers; rows = s.rows;
+    $('title').value = s.title || $('title').value;
+    $('subtitle').value = s.subtitle || '';
+    $('fileName').textContent = s.name || '';
+    $('restored').hidden = false;
+    say('fileMsg', rows.length + ' lignes (dernier fichier importé).', 'ok');
+    ['colCin', 'colCne', 'colNom', 'colPrenom'].forEach((id, k) => fillSelect($(id), +s.cols[k], id === 'colPrenom'));
+    buildGradeChecks();
+    $('gradeCols').querySelectorAll('input').forEach((c) => { c.checked = s.grades.includes(+c.value); });
+    $('mapCard').hidden = false; $('genCard').hidden = false;
+    refresh();
+  }
+  $('forget').addEventListener('click', (e) => {
+    e.preventDefault();
+    localStorage.removeItem(LAST_KEY);
+    headers = []; rows = []; generated = null;
+    $('restored').hidden = true; $('fileName').textContent = ''; say('fileMsg', '');
+    $('mapCard').hidden = true; $('genCard').hidden = true; $('testCard').hidden = true;
+  });
+  $('title').addEventListener('change', () => { if (rows.length) saveLast(); });
+  $('subtitle').addEventListener('change', () => { if (rows.length) saveLast(); });
+
   function refresh() {
     generated = null; $('testCard').hidden = true; say('genMsg', '');
+    saveLast();
     const ci = +$('colCin').value, ne = +$('colCne').value, gc = gradeCols();
     const t = $('preview'); t.innerHTML = '';
     const hr = t.insertRow();
@@ -398,6 +459,7 @@
       throw new Error('Publication impossible : ' + e.message);
     }
     say('genMsg', `✓ Publié : ${n} étudiant(s). Les étudiants verront les notes dans 1 à 2 minutes.`, 'ok');
+    showLive(data);
   }));
 
   $('download').addEventListener('click', () => withBusy(async () => {
@@ -417,6 +479,8 @@
     const rec = await NotesCrypto.decrypt(key, blob);
     $('tOut').textContent = rec.n + '\n' + rec.g.map(([l, v]) => '  ' + l + ' : ' + (v || '—')).join('\n');
   });
+
+  restoreLast();
 })();
 </script>
 </body>
