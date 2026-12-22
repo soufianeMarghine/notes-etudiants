@@ -176,7 +176,14 @@
       say('loginMsg', '');
     } catch (err) {
       gh = null;
-      if (silent) localStorage.removeItem(TOKEN_KEY);
+      // forget the saved token only if GitHub says it is invalid (not on a network hiccup)
+      if (silent && err.status === 401) localStorage.removeItem(TOKEN_KEY);
+      if (silent && err.status !== 401 && err.status !== 403 && err.status !== 404) {
+        $('token').value = token;
+        say('loginMsg', 'Connexion automatique impossible (Internet ?). Cliquez sur « Se connecter » pour réessayer.', 'err');
+        $('loggedOut').hidden = false; $('loggedIn').hidden = true; updateButtons();
+        return;
+      }
       const msg = err.status === 401 ? 'Jeton invalide ou expiré. Créez-en un nouveau.'
         : err.status === 404 ? `Ce jeton n'a pas accès au dépôt « ${REPO.repo} ». Vérifiez « Repository access ».`
         : err.status === 403 ? 'Ce jeton ne peut pas modifier le dépôt. Mettez « Contents » sur « Read and write ».'
