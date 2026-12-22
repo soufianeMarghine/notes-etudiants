@@ -391,7 +391,10 @@
       });
     } catch (e) {
       if (e.status === 401) throw new Error('Jeton expiré : déconnectez-vous et collez un nouveau jeton.');
-      if (e.status === 403 || e.status === 404) throw new Error('Le jeton ne peut pas écrire dans le dépôt (Contents : Read and write).');
+      if (e.status === 403 || e.status === 404) throw new Error(
+        'Le jeton ne peut pas écrire dans le dépôt. Sur github.com/settings/personal-access-tokens : ' +
+        'ouvrez le jeton → Edit → Repository permissions → Contents : « Read and write » → Update, puis republiez. ' +
+        '(GitHub : ' + e.message + ')');
       throw new Error('Publication impossible : ' + e.message);
     }
     say('genMsg', `✓ Publié : ${n} étudiant(s). Les étudiants verront les notes dans 1 à 2 minutes.`, 'ok');
