@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Consultation des notes</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="wrap">
+  <header class="top">
+    <p class="eyebrow">Espace étudiant</p>
+    <h1 id="title">Consultation des notes</h1>
+    <p id="subtitle" class="muted">Entrez votre CIN et votre CNE pour afficher vos notes.</p>
+  </header>
+
+  <form id="form" class="card" autocomplete="off" novalidate>
+    <label>CIN
+      <input id="cin" class="mono" required placeholder="ex : AB123456" autocapitalize="characters" spellcheck="false">
+    </label>
+    <label>CNE <span class="hint">(Code Massar)</span>
+      <input id="cne" class="mono" required placeholder="ex : R130000000" autocapitalize="characters" spellcheck="false">
+    </label>
+    <button id="btn" type="submit">Afficher mes notes</button>
+    <p id="msg" class="msg" role="status" aria-live="polite"></p>
+  </form>
+
+  <section id="result" class="card" hidden>
+    <div class="who">
+      <span class="muted">Étudiant(e)</span>
+      <h2 id="name"></h2>
+    </div>
+    <table class="grades"><tbody id="grades"></tbody></table>
+    <button id="back" type="button" class="ghost">Nouvelle recherche</button>
+  </section>
+
+  <footer id="updated" class="muted"></footer>
+</main>
+
+<script src="shared.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const form = $('form'), btn = $('btn'), msg = $('msg');
+  let DATA = null;
+
+  const ready = fetch('data.json?v=' + Date.now(), { cache: 'no-store' })
+    .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then((d) => {
+      DATA = d;
+      if (d.title) { $('title').textContent = d.title; document.title = d.title; }
+      if (d.subtitle) $('subtitle').textContent = d.subtitle;
+      if (d.updated) $('updated').textContent = 'Dernière mise à jour : ' +
+        new Date(d.updated).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+    })
+    .catch(() => setMsg('Impossible de charger les données. Réessayez plus tard.', 'err'));
+
+  function setMsg(text, cls) { msg.textContent = text; msg.className = 'msg ' + (cls || ''); }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const cin = $('cin').value, cne = $('cne').value;
+    if (!NotesCrypto.norm(cin) || !NotesCrypto.norm(cne)) return setMsg('Veuillez remplir le CIN et le CNE.', 'err');
+    btn.disabled = true; setMsg('Recherche…');
+    try {
+      await ready;
+      if (!DATA) return;
+      const { id, key } = await NotesCrypto.derive(cin, cne, DATA.salt, DATA.iter);
+      const blob = DATA.records[id];
+      if (!blob) return setMsg('Aucun résultat. Vérifiez votre CIN et votre CNE.', 'err');
+      show(await NotesCrypto.decrypt(key, blob));
+    } catch (err) {
+      console.error(err);
+      setMsg('Une erreur est survenue. Réessayez.', 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  function show(rec) {
+    $('name').textContent = rec.n || '';
+    const tb = $('grades'); tb.innerHTML = '';
+    for (const [label, value] of rec.g) {
+      const tr = document.createElement('tr');
+      const a = document.createElement('td'); a.textContent = label;
+      const b = document.createElement('td'); b.className = 'v';
+      const v = String(value ?? '').trim();
+      if (v) b.textContent = v; else { b.textContent = '—'; b.classList.add('empty'); }
+      tr.append(a, b); tb.append(tr);
+    }
+    setMsg('');
+    form.hidden = true; $('result').hidden = false;
+  }
+
+  $('back').addEventListener('click', () => {
+    $('result').hidden = true; form.hidden = false;
+    $('cin').value = ''; $('cne').value = ''; $('cin').focus();
+  });
+})();
+</script>
+</body>
+</html>

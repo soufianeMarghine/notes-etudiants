@@ -1,0 +1,5 @@
+# Never publish the real grade files
+*.xlsx
+*.xls
+*.ods
+.playwright-mcp/

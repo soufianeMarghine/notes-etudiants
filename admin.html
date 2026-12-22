@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Préparer les notes (enseignant)</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/xlsx.full.min.js"></script>
+</head>
+<body>
+<main class="wrap wide">
+  <header class="top">
+    <p class="eyebrow">Espace enseignant</p>
+    <h1>Préparer le fichier des notes</h1>
+    <p class="muted">Importez votre fichier Excel, choisissez les colonnes, puis téléchargez <b>data.json</b> et remplacez-le dans votre dépôt GitHub.
+      Le fichier Excel reste sur votre ordinateur : rien n'est envoyé sur Internet.</p>
+  </header>
+
+  <section class="card">
+    <h3>1. Informations affichées</h3>
+    <div class="grid">
+      <label>Titre de la page <input id="title" value="Consultation des notes"></label>
+      <label>Sous-titre <span class="hint">(groupe, module…)</span><input id="subtitle" placeholder="ex : Groupe DEV101 — Année 2026/2027"></label>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>2. Fichier Excel</h3>
+    <label>Fichier (.xlsx, .xls, .csv) <input id="file" type="file" accept=".xlsx,.xls,.csv,.ods"></label>
+    <label id="sheetWrap" hidden>Feuille <select id="sheet"></select></label>
+    <p id="fileMsg" class="msg"></p>
+  </section>
+
+  <section class="card" id="mapCard" hidden>
+    <h3>3. Colonnes</h3>
+    <div class="grid">
+      <label>Colonne CIN <select id="colCin"></select></label>
+      <label>Colonne CNE <select id="colCne"></select></label>
+      <label>Nom complet / Nom <select id="colNom"></select></label>
+      <label>Prénom <span class="hint">(optionnel)</span><select id="colPrenom"></select></label>
+    </div>
+    <p class="small" style="font-weight:600;margin:4px 0 8px">Notes à afficher <span class="muted" style="font-weight:400">(dans cet ordre)</span></p>
+    <div id="gradeCols" class="checks"></div>
+    <div id="warnings"></div>
+    <p class="small muted" style="margin:16px 0 6px">Aperçu (5 premières lignes, tel que l'étudiant le verra)</p>
+    <div class="scroll"><table class="preview" id="preview"></table></div>
+  </section>
+
+  <section class="card" id="genCard" hidden>
+    <h3>4. Générer</h3>
+    <button id="gen">Générer et télécharger data.json</button>
+    <progress id="prog" value="0" max="1" hidden></progress>
+    <p id="genMsg" class="msg"></p>
+  </section>
+
+  <section class="card" id="testCard" hidden>
+    <h3>5. Tester avant de publier</h3>
+    <div class="row">
+      <label>CIN <input id="tCin" class="mono"></label>
+      <label>CNE <input id="tCne" class="mono"></label>
+    </div>
+    <button id="tBtn" type="button">Tester</button>
+    <pre id="tOut" class="small" style="white-space:pre-wrap;margin:12px 0 0"></pre>
+  </section>
+</main>
+
+<script src="shared.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const ITER = 100000;
+  let wb = null, headers = [], rows = [], generated = null;
+
+  const key = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+
+  $('file').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const buf = await f.arrayBuffer();
+      if (/\.csv$/i.test(f.name)) {
+        // CSV: try UTF-8 first, fall back to Windows-1252 (Excel "CSV" on Windows)
+        let text;
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+        catch { text = new TextDecoder('windows-1252').decode(buf); }
+        wb = XLSX.read(text.replace(/^\uFEFF/, ''), { type: 'string' });
+      } else {
+        wb = XLSX.read(buf);
+      }
+    } catch (err) {
+      $('fileMsg').textContent = 'Fichier illisible : ' + err.message; $('fileMsg').className = 'msg err'; return;
+    }
+    const sel = $('sheet'); sel.innerHTML = '';
+    wb.SheetNames.forEach((n) => sel.add(new Option(n, n)));
+    $('sheetWrap').hidden = wb.SheetNames.length < 2;
+    loadSheet();
+  });
+  $('sheet').addEventListener('change', loadSheet);
+
+  function loadSheet() {
+    const ws = wb.Sheets[$('sheet').value];
+    const all = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+    // header row = first row (in the first 15) that mentions CIN or CNE / Massar
+    let h = all.slice(0, 15).findIndex((r) => r.some((c) => /\bCIN\b|\bCNE\b|MASSAR/.test(key(c))));
+    if (h < 0) h = all.findIndex((r) => r.some((c) => String(c).trim()));
+    if (h < 0) { $('fileMsg').textContent = 'La feuille est vide.'; $('fileMsg').className = 'msg err'; return; }
+    const width = Math.max(...all.map((r) => r.length));
+    headers = Array.from({ length: width }, (_, i) => String(all[h][i] ?? '').trim() || 'Colonne ' + XLSX.utils.encode_col(i));
+    rows = all.slice(h + 1).filter((r) => r.some((c) => String(c).trim()));
+    $('fileMsg').textContent = rows.length + ' lignes trouvées (en-têtes ligne ' + (h + 1) + ').';
+    $('fileMsg').className = 'msg ok';
+    buildMapping();
+  }
+
+  function guess(re, exclude) {
+    return headers.findIndex((x) => re.test(key(x)) && !(exclude && exclude.test(key(x))));
+  }
+
+  function fillSelect(sel, idx, optional) {
+    sel.innerHTML = '';
+    if (optional) sel.add(new Option('— aucune —', '-1'));
+    headers.forEach((x, i) => sel.add(new Option(x, i)));
+    sel.value = String(idx);
+    if (!optional && idx < 0) sel.value = '0';
+  }
+
+  function buildMapping() {
+    fillSelect($('colCin'), guess(/\bCIN\b/));
+    fillSelect($('colCne'), guess(/\bCNE\b|MASSAR/));
+    const prenom = guess(/PRENOM|FIRST/);
+    fillSelect($('colNom'), guess(/NOM|NAME/, /PRENOM|FIRST/));
+    fillSelect($('colPrenom'), prenom, true);
+    buildGradeChecks();
+    $('mapCard').hidden = false; $('genCard').hidden = false;
+    $('testCard').hidden = true; generated = null;
+    refresh();
+  }
+
+  function idCols() {
+    return ['colCin', 'colCne', 'colNom', 'colPrenom'].map((id) => +$(id).value).filter((i) => i >= 0);
+  }
+
+  function buildGradeChecks() {
+    const box = $('gradeCols'); box.innerHTML = '';
+    const ids = idCols();
+    headers.forEach((x, i) => {
+      if (ids.includes(i)) return;
+      const skip = /^N[°O]?$|^NUM|^#$|^ORDRE|GROUPE|FILIERE|DATE|SEXE|EMAIL|TEL/.test(key(x));
+      const l = document.createElement('label');
+      l.innerHTML = '<input type="checkbox"> ';
+      l.append(x);
+      l.firstChild.value = i; l.firstChild.checked = !skip;
+      box.append(l);
+    });
+  }
+
+  ['colCin', 'colCne', 'colNom', 'colPrenom'].forEach((id) =>
+    $(id).addEventListener('change', () => { buildGradeChecks(); refresh(); }));
+  $('gradeCols').addEventListener('change', refresh);
+
+  function gradeCols() { return [...$('gradeCols').querySelectorAll('input:checked')].map((c) => +c.value); }
+
+  function record(r) {
+    const nom = String(r[+$('colNom').value] ?? '').trim();
+    const pi = +$('colPrenom').value;
+    const pre = pi >= 0 ? String(r[pi] ?? '').trim() : '';
+    return { n: [nom, pre].filter(Boolean).join(' '), g: gradeCols().map((i) => [headers[i], String(r[i] ?? '').trim()]) };
+  }
+
+  function refresh() {
+    const ci = +$('colCin').value, ne = +$('colCne').value, gc = gradeCols();
+    // preview
+    const t = $('preview');
+    const th = '<tr><th>CIN</th><th>CNE</th><th>Nom</th>' + gc.map((i) => '<th></th>').join('') + '</tr>';
+    t.innerHTML = th;
+    gc.forEach((i, k) => { t.rows[0].cells[3 + k].textContent = headers[i]; });
+    rows.slice(0, 5).forEach((r) => {
+      const rec = record(r);
+      const tr = t.insertRow();
+      [r[ci], r[ne], rec.n, ...rec.g.map((g) => g[1])].forEach((v) => { tr.insertCell().textContent = v ?? ''; });
+    });
+    // warnings
+    const missing = [], seen = new Map(), dups = [];
+    rows.forEach((r, k) => {
+      const a = NotesCrypto.norm(r[ci]), b = NotesCrypto.norm(r[ne]);
+      if (!a || !b) { missing.push(k); return; }
+      const id = a + '|' + b;
+      if (seen.has(id)) dups.push(a); else seen.set(id, k);
+    });
+    const w = [];
+    if (ci === ne) w.push('Les colonnes CIN et CNE sont identiques.');
+    if (missing.length) w.push(missing.length + ' ligne(s) sans CIN ou sans CNE seront ignorées.');
+    if (dups.length) w.push('Doublons (seule la première ligne est gardée) : ' + dups.slice(0, 10).join(', ') + (dups.length > 10 ? '…' : ''));
+    if (!gc.length) w.push('Aucune colonne de note sélectionnée.');
+    $('warnings').innerHTML = w.length ? '<div class="warn"><b>À vérifier</b><ul></ul></div>' : '';
+    w.forEach((x) => { const li = document.createElement('li'); li.textContent = x; $('warnings').querySelector('ul').append(li); });
+  }
+
+  $('gen').addEventListener('click', async () => {
+    const ci = +$('colCin').value, ne = +$('colCne').value;
+    const todo = [], seen = new Set();
+    for (const r of rows) {
+      const a = NotesCrypto.norm(r[ci]), b = NotesCrypto.norm(r[ne]);
+      if (!a || !b || seen.has(a + '|' + b)) continue;
+      seen.add(a + '|' + b);
+      todo.push([a, b, record(r)]);
+    }
+    if (!todo.length) { $('genMsg').textContent = 'Aucune ligne valide.'; $('genMsg').className = 'msg err'; return; }
+
+    $('gen').disabled = true; const p = $('prog'); p.hidden = false; p.max = todo.length; p.value = 0;
+    $('genMsg').textContent = 'Chiffrement…'; $('genMsg').className = 'msg';
+    const salt = NotesCrypto.randomSalt();
+    const records = {};
+    try {
+      for (let i = 0; i < todo.length; i += 8) {
+        await Promise.all(todo.slice(i, i + 8).map(async ([a, b, rec]) => {
+          const { id, key } = await NotesCrypto.derive(a, b, salt, ITER);
+          records[id] = await NotesCrypto.encrypt(key, rec);
+        }));
+        p.value = Math.min(i + 8, todo.length);
+      }
+    } catch (err) {
+      $('genMsg').textContent = 'Erreur : ' + err.message; $('genMsg').className = 'msg err';
+      $('gen').disabled = false; return;
+    }
+    const sorted = Object.fromEntries(Object.keys(records).sort().map((k) => [k, records[k]]));
+    generated = {
+      v: 1,
+      title: $('title').value.trim(),
+      subtitle: $('subtitle').value.trim(),
+      updated: new Date().toISOString(),
+      salt, iter: ITER,
+      records: sorted,
+    };
+    const blob = new Blob([JSON.stringify(generated)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'data.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    $('genMsg').textContent = todo.length + ' étudiant(s) chiffré(s). data.json téléchargé.';
+    $('genMsg').className = 'msg ok';
+    $('gen').disabled = false; $('testCard').hidden = false;
+  });
+
+  $('tBtn').addEventListener('click', async () => {
+    if (!generated) return;
+    const { id, key } = await NotesCrypto.derive($('tCin').value, $('tCne').value, generated.salt, generated.iter);
+    const blob = generated.records[id];
+    if (!blob) { $('tOut').textContent = 'Aucun résultat pour ce CIN / CNE.'; return; }
+    const rec = await NotesCrypto.decrypt(key, blob);
+    $('tOut').textContent = rec.n + '\n' + rec.g.map(([l, v]) => '  ' + l + ' : ' + (v || '—')).join('\n');
+  });
+})();
+</script>
+</body>
+</html>
